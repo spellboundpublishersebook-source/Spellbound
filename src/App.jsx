@@ -12,6 +12,7 @@ import BookDetailsPage from "./pages/BookDetailsPage";
 import StaticPage from "./pages/StaticPage";
 import { supabase } from "./supabaseClient";
 import { getPages, fetchSettingsFromDB } from "./theme";
+import { normalizeBookFromDb, hasValidEpubSections } from "./utils/epubHelper";
 import {
   initialBooks, initialLicenses, initialUploaders, initialTrialRequests,
   superAdmin, addMonths, today, daysUntil, genPassword,
@@ -59,7 +60,15 @@ export default function App() {
     const raw = window.location.hash.replace(/^#/, "") || "catalog";
     if (raw === "admin" || raw === "login-admin") {
       try { sessionStorage.setItem("athenaeum_admin_unlocked", "1"); } catch (_) {}
-      return { v: "login-admin", bookId: null };
+      let savedIsAdmin = false;
+      try {
+        const saved = localStorage.getItem("athenaeum_session");
+        if (saved && JSON.parse(saved)?.role === "admin") savedIsAdmin = true;
+      } catch (_) {}
+      if (raw === "admin") {
+        return { v: "admin", bookId: null };
+      }
+      return { v: savedIsAdmin ? "admin" : "login-admin", bookId: null };
     }
     if (raw.startsWith("page:")) return { v: raw, bookId: null };
     const [v, bookId] = raw.split(":");
@@ -70,8 +79,23 @@ export default function App() {
   const [openBookId, setOpenBookId] = useState(() => parseHash().bookId);
   const [initialReaderPage, setInitialReaderPage] = useState(null);
 
+  const prevLocationRef = useRef((() => {
+    try {
+      const saved = sessionStorage.getItem("athenaeum_prev_location");
+      return saved ? JSON.parse(saved) : null;
+    } catch (_) {
+      return null;
+    }
+  })());
+
   // Keep hash in sync with state
   function navigate(v, bookId = null, targetPage = null) {
+    // Remember the non-reader location we came from so "<- Library" returns to the exact previous view
+    if (v === "reading" && view !== "reading") {
+      const prevLoc = { v: view, bookId: openBookId || null };
+      prevLocationRef.current = prevLoc;
+      try { sessionStorage.setItem("athenaeum_prev_location", JSON.stringify(prevLoc)); } catch (_) {}
+    }
     if (targetPage) {
       setInitialReaderPage(targetPage);
     } else if (v !== "reading") {
@@ -82,7 +106,7 @@ export default function App() {
     setView(v);
     if (bookId) {
       setOpenBookId(bookId);
-    } else if (v === "catalog") {
+    } else if (v === "catalog" || v === "admin" || v === "uploader" || v === "reader-dashboard") {
       setOpenBookId(null);
     }
   }
@@ -91,7 +115,7 @@ export default function App() {
   useEffect(() => {
     function onHashChange() {
       const { v, bookId } = parseHash();
-      if (v === "login-admin" || window.location.hash.includes("admin")) {
+      if (v === "login-admin" || v === "admin" || window.location.hash.includes("admin")) {
         setIsAdminUnlocked(true);
         try { sessionStorage.setItem("athenaeum_admin_unlocked", "1"); } catch (_) {}
       }
@@ -117,6 +141,12 @@ export default function App() {
       localStorage.removeItem("athenaeum_session");
     }
   }, [session]);
+
+  useEffect(() => {
+    if (view === "login-admin" && session?.role === "admin") {
+      navigate("admin");
+    }
+  }, [view, session?.role]);
 
     // Inactivity auto-logout (Highly optimized)
   useEffect(() => {
@@ -199,32 +229,7 @@ export default function App() {
       if (booksError) throw booksError;
       
       if (booksData && booksData.length > 0) {
-        setBooks(booksData.map(dbBook => {
-          let epubData = null;
-          if (dbBook.pages && typeof dbBook.pages === 'object' && !Array.isArray(dbBook.pages) && (dbBook.pages.type === 'epub' || dbBook.pages.format === 'epub')) {
-            epubData = dbBook.pages;
-          } else if (dbBook.description && dbBook.description.includes("__EPUB_DATA__:")) {
-            try {
-              const rawJson = dbBook.description.split("__EPUB_DATA__:")[1].split("__CUSTOM_FILTERS__:")[0].trim();
-              epubData = JSON.parse(rawJson);
-            } catch (e) {}
-          }
-          const cleanDescription = (dbBook.description || "")
-            .split("__CUSTOM_FILTERS__:")[0]
-            .split("__EPUB_DATA__:")[0]
-            .trim();
-
-          return {
-            id: dbBook.id, title: dbBook.title, author: dbBook.author, genre: dbBook.genre, pubType: dbBook.pubtype,
-            publisher: dbBook.publisher, price: dbBook.price, color: dbBook.color,
-            firstPublish: dbBook.firstpublish, copyright: dbBook.copyright,
-            printIsbn: dbBook.printisbn, onlineIsbn: dbBook.onlineisbn,
-            description: cleanDescription,
-            totalPages: dbBook.totalpages, pages: dbBook.pages || ["This book has no content pages yet."],
-            epubData,
-            pdfUrl: dbBook.pdfurl, coverUrl: dbBook.coverurl
-          };
-        }));
+        setBooks(booksData.map(normalizeBookFromDb).filter(Boolean));
       }
 
       if (licData && licData.length > 0) {
@@ -307,67 +312,15 @@ export default function App() {
     const channel = supabase.channel('global-changes')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'books' }, (payload) => {
         if (payload.eventType === 'INSERT') {
-          const dbBook = payload.new;
-          let epubData = null;
-          if (dbBook.pages && typeof dbBook.pages === 'object' && !Array.isArray(dbBook.pages) && (dbBook.pages.type === 'epub' || dbBook.pages.format === 'epub')) {
-            epubData = dbBook.pages;
-          } else if (dbBook.description && dbBook.description.includes("__EPUB_DATA__:")) {
-            try {
-              const rawJson = dbBook.description.split("__EPUB_DATA__:")[1].split("__CUSTOM_FILTERS__:")[0].trim();
-              epubData = JSON.parse(rawJson);
-            } catch (e) {}
+          const newB = normalizeBookFromDb(payload.new);
+          if (newB) {
+            setBooks(prev => prev.some(b => b.id === newB.id) ? prev : [newB, ...prev]);
           }
-          const cleanDescription = (dbBook.description || "")
-            .split("__CUSTOM_FILTERS__:")[0]
-            .split("__EPUB_DATA__:")[0]
-            .trim();
-
-          const newB = {
-            id: dbBook.id, title: dbBook.title, author: dbBook.author, genre: dbBook.genre, pubType: dbBook.pubtype,
-            publisher: dbBook.publisher, price: dbBook.price, color: dbBook.color,
-            firstPublish: dbBook.firstpublish, copyright: dbBook.copyright,
-            printIsbn: dbBook.printisbn, onlineIsbn: dbBook.onlineisbn,
-            description: cleanDescription,
-            totalPages: dbBook.totalpages, pages: dbBook.pages || ["This book has no content pages yet."],
-            epubData,
-            pdfUrl: dbBook.pdfurl, coverUrl: dbBook.coverurl
-          };
-          setBooks(prev => prev.some(b => b.id === newB.id) ? prev : [newB, ...prev]);
         } else if (payload.eventType === 'UPDATE') {
-          const dbBook = payload.new;
-          let epubData = null;
-          if (dbBook.pages && typeof dbBook.pages === 'object' && !Array.isArray(dbBook.pages) && (dbBook.pages.type === 'epub' || dbBook.pages.format === 'epub')) {
-            epubData = dbBook.pages;
-          } else if (dbBook.description && dbBook.description.includes("__EPUB_DATA__:")) {
-            try {
-              const rawJson = dbBook.description.split("__EPUB_DATA__:")[1].split("__CUSTOM_FILTERS__:")[0].trim();
-              epubData = JSON.parse(rawJson);
-            } catch (e) {}
+          const updatedB = normalizeBookFromDb(payload.new);
+          if (updatedB) {
+            setBooks(prev => prev.map(b => b.id === updatedB.id ? { ...b, ...updatedB } : b));
           }
-          const cleanDescription = dbBook.description !== undefined
-            ? (dbBook.description || "").split("__CUSTOM_FILTERS__:")[0].split("__EPUB_DATA__:")[0].trim()
-            : undefined;
-
-          setBooks(prev => prev.map(b => b.id === dbBook.id ? {
-            ...b,
-            title: dbBook.title !== undefined ? dbBook.title : b.title,
-            author: dbBook.author !== undefined ? dbBook.author : b.author,
-            genre: dbBook.genre !== undefined ? dbBook.genre : b.genre,
-            pubType: dbBook.pubtype !== undefined ? dbBook.pubtype : b.pubType,
-            publisher: dbBook.publisher !== undefined ? dbBook.publisher : b.publisher,
-            price: dbBook.price !== undefined ? dbBook.price : b.price,
-            color: dbBook.color !== undefined ? dbBook.color : b.color,
-            firstPublish: dbBook.firstpublish !== undefined ? dbBook.firstpublish : b.firstPublish,
-            copyright: dbBook.copyright !== undefined ? dbBook.copyright : b.copyright,
-            printIsbn: dbBook.printisbn !== undefined ? dbBook.printisbn : b.printIsbn,
-            onlineIsbn: dbBook.onlineisbn !== undefined ? dbBook.onlineisbn : b.onlineIsbn,
-            description: cleanDescription !== undefined ? cleanDescription : b.description,
-            totalPages: dbBook.totalpages !== undefined ? dbBook.totalpages : b.totalPages,
-            pages: dbBook.pages !== undefined ? dbBook.pages : b.pages,
-            epubData: epubData || b.epubData,
-            pdfUrl: dbBook.pdfurl !== undefined ? dbBook.pdfurl : b.pdfUrl,
-            coverUrl: dbBook.coverurl !== undefined ? dbBook.coverurl : b.coverUrl
-          } : b));
         } else if (payload.eventType === 'DELETE') {
           setBooks(prev => prev.filter(b => b.id !== payload.old.id));
         }
@@ -627,7 +580,9 @@ export default function App() {
     if (tab === "admin") {
       const a = admins.find((x) => x.id === id && x.password === password);
       if (a) {
-        setSession({ role: "admin", id, name: a.name });
+        const nextSess = { role: "admin", id, name: a.name };
+        try { localStorage.setItem("athenaeum_session", JSON.stringify(nextSess)); } catch (_) {}
+        setSession(nextSess);
         navigate("admin");
         return { ok: true };
       }
@@ -770,8 +725,11 @@ export default function App() {
 
   function handleLogout() {
     setSession(null);
+    prevLocationRef.current = null;
     try {
       localStorage.removeItem("athenaeum_session");
+      sessionStorage.removeItem("athenaeum_prev_location");
+      sessionStorage.removeItem("athenaeum_admin_tab");
     } catch (_) {}
     setOpenBookId(null);
     setInitialReaderPage(null);
@@ -1487,38 +1445,60 @@ export default function App() {
       let coverurl = null;
 
       if (book.pdfFile) {
-        const fileExt = book.pdfFile.name.split('.').pop();
+        const fileExt = (book.pdfFile.name.split('.').pop() || 'pdf').toLowerCase();
         const fileName = `${book.id}.${fileExt}`;
-        const { error } = await supabase.storage.from('pdfs').upload(fileName, book.pdfFile);
-        if (error) console.error("PDF upload error:", error);
-        else pdfurl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+        const { error } = await supabase.storage.from('pdfs').upload(fileName, book.pdfFile, {
+          upsert: true,
+          contentType: book.pdfFile.type || 'application/pdf'
+        });
+        if (error) {
+          console.error("PDF upload error:", error);
+          alert("Failed to upload PDF file: " + error.message);
+          return false;
+        }
+        pdfurl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
       }
       
       if (book.coverImage) {
-        const fileExt = book.coverImage.name.split('.').pop();
+        const fileExt = (book.coverImage.name.split('.').pop() || 'png').toLowerCase();
         const fileName = `${book.id}.${fileExt}`;
-        const { error } = await supabase.storage.from('covers').upload(fileName, book.coverImage);
-        if (error) console.error("Cover upload error:", error);
-        else coverurl = supabase.storage.from('covers').getPublicUrl(fileName).data.publicUrl;
+        const { error } = await supabase.storage.from('covers').upload(fileName, book.coverImage, {
+          upsert: true,
+          contentType: book.coverImage.type || undefined
+        });
+        if (error) {
+          console.error("Cover upload error:", error);
+          alert("Failed to upload cover image: " + error.message);
+          return false;
+        }
+        coverurl = supabase.storage.from('covers').getPublicUrl(fileName).data.publicUrl;
       }
 
-      // Handle EPUB / Multi-section uploads
-      let epubData = book.epubData || null;
-      if (book.uploadFormat === "epub" || (book.chapters && book.chapters.length > 0)) {
+      // Handle EPUB / Multi-section uploads ONLY when user explicitly chose "epub" format
+      const isEpubFormat = book.uploadFormat === "epub";
+      let epubData = null;
+
+      if (isEpubFormat) {
         let firstPageUrl = book.firstPageUrl || null;
         if (book.firstPageFile) {
-          const ext = book.firstPageFile.name.split('.').pop();
+          const ext = (book.firstPageFile.name.split('.').pop() || 'pdf').toLowerCase();
           const fileName = `${book.id}_first_page_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, book.firstPageFile);
+          const { error } = await supabase.storage.from('pdfs').upload(fileName, book.firstPageFile, {
+            upsert: true,
+            contentType: book.firstPageFile.type || undefined
+          });
           if (error) console.error("First page upload error:", error);
           else firstPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
         }
 
         let contentsPageUrl = book.contentsPageUrl || null;
         if (book.contentsPageFile) {
-          const ext = book.contentsPageFile.name.split('.').pop();
+          const ext = (book.contentsPageFile.name.split('.').pop() || 'pdf').toLowerCase();
           const fileName = `${book.id}_contents_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, book.contentsPageFile);
+          const { error } = await supabase.storage.from('pdfs').upload(fileName, book.contentsPageFile, {
+            upsert: true,
+            contentType: book.contentsPageFile.type || undefined
+          });
           if (error) console.error("Contents page upload error:", error);
           else contentsPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
         }
@@ -1529,9 +1509,12 @@ export default function App() {
           const chap = chaptersList[i];
           let chapUrl = chap.url || null;
           if (chap.file) {
-            const ext = chap.file.name.split('.').pop();
+            const ext = (chap.file.name.split('.').pop() || 'pdf').toLowerCase();
             const fileName = `${book.id}_chap_${chap.number || i + 1}_${Date.now()}.${ext}`;
-            const { error } = await supabase.storage.from('pdfs').upload(fileName, chap.file);
+            const { error } = await supabase.storage.from('pdfs').upload(fileName, chap.file, {
+              upsert: true,
+              contentType: chap.file.type || undefined
+            });
             if (error) console.error(`Chapter ${i + 1} upload error:`, error);
             else chapUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
           }
@@ -1544,7 +1527,7 @@ export default function App() {
           });
         }
 
-        epubData = {
+        const candidateEpub = {
           type: "epub",
           format: "epub",
           coverPage: { url: coverurl },
@@ -1553,15 +1536,21 @@ export default function App() {
           chapters: uploadedChapters
         };
 
-        if (!pdfurl) {
-          pdfurl = firstPageUrl || uploadedChapters.find(c => c.url)?.url || null;
+        if (hasValidEpubSections(candidateEpub)) {
+          epubData = candidateEpub;
+          if (!pdfurl) {
+            pdfurl = firstPageUrl || uploadedChapters.find(c => c.url)?.url || null;
+          }
         }
       }
 
-      const finalPages = epubData ? epubData : (book.pages || ["This book has no content pages yet."]);
+      const rawCleanDesc = (book.description || "").split("__EPUB_DATA__:")[0].trim();
+      const finalPages = epubData
+        ? epubData
+        : (Array.isArray(book.pages) && book.pages.length > 0 ? book.pages : ["This book has no content pages yet."]);
       const finalDescription = epubData
-        ? `${book.description || ""}\n\n__EPUB_DATA__:${JSON.stringify(epubData)}`
-        : book.description;
+        ? `${rawCleanDesc}\n\n__EPUB_DATA__:${JSON.stringify(epubData)}`
+        : rawCleanDesc;
 
       const dbBook = {
         id: book.id,
@@ -1591,7 +1580,15 @@ export default function App() {
         alert("Database error adding book: " + error.message);
         return false;
       }
-      setBooks((prev) => [{...book, pdfUrl: pdfurl, coverUrl: coverurl, epubData}, ...prev]);
+      const uiCleanDescription = rawCleanDesc.split("__CUSTOM_FILTERS__:")[0].trim();
+      setBooks((prev) => [{
+        ...book,
+        description: uiCleanDescription,
+        pages: finalPages,
+        pdfUrl: pdfurl,
+        coverUrl: coverurl,
+        epubData
+      }, ...prev]);
       return true;
     } catch (err) {
       console.error("Error adding book to Supabase:", err);
@@ -1606,35 +1603,59 @@ export default function App() {
       let coverurl = updatedBook.coverUrl || null;
 
       if (updatedBook.pdfFile) {
-        const fileExt = updatedBook.pdfFile.name.split('.').pop();
-        const fileName = `${id}.${fileExt}`;
-        const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.pdfFile, { upsert: true });
-        if (!error) pdfurl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+        const fileExt = (updatedBook.pdfFile.name.split('.').pop() || 'pdf').toLowerCase();
+        const fileName = `${id}_${Date.now()}.${fileExt}`;
+        const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.pdfFile, {
+          upsert: true,
+          contentType: updatedBook.pdfFile.type || 'application/pdf'
+        });
+        if (error) {
+          console.error("PDF upload error:", error);
+          alert("Failed to upload new PDF file: " + error.message);
+          return false;
+        }
+        pdfurl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
       }
       
       if (updatedBook.coverImage) {
-        const fileExt = updatedBook.coverImage.name.split('.').pop();
-        const fileName = `${id}.${fileExt}`;
-        const { error } = await supabase.storage.from('covers').upload(fileName, updatedBook.coverImage, { upsert: true });
-        if (!error) coverurl = supabase.storage.from('covers').getPublicUrl(fileName).data.publicUrl;
+        const fileExt = (updatedBook.coverImage.name.split('.').pop() || 'png').toLowerCase();
+        const fileName = `${id}_${Date.now()}.${fileExt}`;
+        const { error } = await supabase.storage.from('covers').upload(fileName, updatedBook.coverImage, {
+          upsert: true,
+          contentType: updatedBook.coverImage.type || undefined
+        });
+        if (error) {
+          console.error("Cover upload error:", error);
+          alert("Failed to upload new cover image: " + error.message);
+          return false;
+        }
+        coverurl = supabase.storage.from('covers').getPublicUrl(fileName).data.publicUrl;
       }
 
-      // Handle EPUB / Multi-section uploads on edit
-      let epubData = updatedBook.epubData || null;
-      if (updatedBook.uploadFormat === "epub" || (updatedBook.chapters && updatedBook.chapters.length > 0)) {
+      // Handle EPUB / Multi-section uploads ONLY when format is "epub"
+      const isEpubFormat = updatedBook.uploadFormat === "epub";
+      let epubData = null;
+
+      if (isEpubFormat) {
         let firstPageUrl = updatedBook.firstPageUrl || null;
         if (updatedBook.firstPageFile) {
-          const ext = updatedBook.firstPageFile.name.split('.').pop();
+          const ext = (updatedBook.firstPageFile.name.split('.').pop() || 'pdf').toLowerCase();
           const fileName = `${id}_first_page_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.firstPageFile, { upsert: true });
+          const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.firstPageFile, {
+            upsert: true,
+            contentType: updatedBook.firstPageFile.type || undefined
+          });
           if (!error) firstPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
         }
 
         let contentsPageUrl = updatedBook.contentsPageUrl || null;
         if (updatedBook.contentsPageFile) {
-          const ext = updatedBook.contentsPageFile.name.split('.').pop();
+          const ext = (updatedBook.contentsPageFile.name.split('.').pop() || 'pdf').toLowerCase();
           const fileName = `${id}_contents_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.contentsPageFile, { upsert: true });
+          const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.contentsPageFile, {
+            upsert: true,
+            contentType: updatedBook.contentsPageFile.type || undefined
+          });
           if (!error) contentsPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
         }
 
@@ -1644,9 +1665,12 @@ export default function App() {
           const chap = chaptersList[i];
           let chapUrl = chap.url || null;
           if (chap.file) {
-            const ext = chap.file.name.split('.').pop();
+            const ext = (chap.file.name.split('.').pop() || 'pdf').toLowerCase();
             const fileName = `${id}_chap_${chap.number || i + 1}_${Date.now()}.${ext}`;
-            const { error } = await supabase.storage.from('pdfs').upload(fileName, chap.file, { upsert: true });
+            const { error } = await supabase.storage.from('pdfs').upload(fileName, chap.file, {
+              upsert: true,
+              contentType: chap.file.type || undefined
+            });
             if (!error) chapUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
           }
           uploadedChapters.push({
@@ -1658,7 +1682,7 @@ export default function App() {
           });
         }
 
-        epubData = {
+        const candidateEpub = {
           type: "epub",
           format: "epub",
           coverPage: { url: coverurl },
@@ -1667,15 +1691,21 @@ export default function App() {
           chapters: uploadedChapters
         };
 
-        if (!pdfurl) {
-          pdfurl = firstPageUrl || uploadedChapters.find(c => c.url)?.url || null;
+        if (hasValidEpubSections(candidateEpub)) {
+          epubData = candidateEpub;
+          if (!pdfurl) {
+            pdfurl = firstPageUrl || uploadedChapters.find(c => c.url)?.url || null;
+          }
         }
       }
 
-      const finalPages = epubData ? epubData : (updatedBook.pages || ["This book has no content pages yet."]);
+      const rawCleanDesc = (updatedBook.description || "").split("__EPUB_DATA__:")[0].trim();
+      const finalPages = epubData
+        ? epubData
+        : (Array.isArray(updatedBook.pages) && updatedBook.pages.length > 0 ? updatedBook.pages : ["This book has no content pages yet."]);
       const finalDescription = epubData
-        ? `${updatedBook.description || ""}\n\n__EPUB_DATA__:${JSON.stringify(epubData)}`
-        : updatedBook.description;
+        ? `${rawCleanDesc}\n\n__EPUB_DATA__:${JSON.stringify(epubData)}`
+        : rawCleanDesc;
 
       const dbBook = {
         title: updatedBook.title,
@@ -1705,12 +1735,24 @@ export default function App() {
       if (error) {
         console.error("Supabase update error:", error);
         alert("Failed to update book in Supabase: " + error.message);
+        return false;
       } else {
-        setBooks((prev) => prev.map(b => b.id === id ? { ...b, ...updatedBook, pdfUrl: pdfurl, coverUrl: coverurl, epubData } : b));
+        const uiCleanDescription = rawCleanDesc.split("__CUSTOM_FILTERS__:")[0].trim();
+        setBooks((prev) => prev.map(b => b.id === id ? {
+          ...b,
+          ...updatedBook,
+          description: uiCleanDescription,
+          pages: finalPages,
+          pdfUrl: pdfurl,
+          coverUrl: coverurl,
+          epubData
+        } : b));
+        return true;
       }
     } catch (err) {
       console.error("Edit catch error:", err);
       alert("Error editing book: " + err.message);
+      return false;
     }
   }
 
@@ -1854,7 +1896,14 @@ export default function App() {
           initialPage={initialReaderPage}
           onBack={() => {
             setInitialReaderPage(null);
-            navigate(session.role === "reader" ? "reader-dashboard" : session.role);
+            const prevLoc = prevLocationRef.current;
+            prevLocationRef.current = null;
+            try { sessionStorage.removeItem("athenaeum_prev_location"); } catch (_) {}
+            if (prevLoc && prevLoc.v && prevLoc.v !== "reading") {
+              navigate(prevLoc.v, prevLoc.bookId || null);
+            } else {
+              navigate(session.role === "reader" ? "reader-dashboard" : session.role);
+            }
           }}
           onSaveStudentCustomizations={handleSaveStudentCustomizations}
         />

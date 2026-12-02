@@ -42,7 +42,13 @@ export default function AdminPanel({
   onAddFeaturedAuthor, onRemoveFeaturedAuthor,
   onAddBook, onEditBook, onDeleteBook, onRenameBookMetadata, dbStatus, onNavigate
 }) {
-  const [tab, setTab] = useState("institutions");
+  const [tab, setTab] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem("athenaeum_admin_tab");
+      if (saved && TABS.some((t) => t.id === saved)) return saved;
+    } catch (_) {}
+    return "institutions";
+  });
   const [railExpanded, setRailExpanded] = useState(false);
   const [showOverview, setShowOverview] = useState(true);
   const [spotlightIdx, setSpotlightIdx] = useState(0);
@@ -86,6 +92,7 @@ export default function AdminPanel({
 
   const handleSelectTab = (nextId) => {
     setTab(nextId);
+    try { sessionStorage.setItem("athenaeum_admin_tab", nextId); } catch (_) {}
     const btn = tabButtonRefs.current[nextId];
     if (btn && typeof btn.scrollIntoView === "function") {
       btn.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });

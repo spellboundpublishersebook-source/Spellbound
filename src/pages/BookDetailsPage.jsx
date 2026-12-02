@@ -6,6 +6,7 @@ import AnimatedSweepButton from "../components/AnimatedSweepButton";
 import { Modal } from "../components/UI";
 import BookCover from "../components/BookCover";
 import { downloadCoverImage } from "../utils/downloadCover";
+import { isBookEpub } from "../utils/epubHelper";
 
 export default function BookDetailsPage({ book, onNavigate, session }) {
   React.useEffect(() => {
@@ -14,7 +15,7 @@ export default function BookDetailsPage({ book, onNavigate, session }) {
   const [showCite, setShowCite] = useState(false);
   const [targetPage, setTargetPage] = useState(null);
 
-  const isEpub = Boolean(book?.epubData || (book?.pages && typeof book.pages === 'object' && !Array.isArray(book.pages)));
+  const isEpub = isBookEpub(book);
   const displayDescription = (book?.description || "")
     .split("__CUSTOM_FILTERS__:")[0]
     .split("__EPUB_DATA__:")[0]

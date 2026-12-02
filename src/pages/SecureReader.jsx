@@ -17,6 +17,7 @@ import 'react-pdf/dist/esm/Page/AnnotationLayer.css';
 import 'react-pdf/dist/esm/Page/TextLayer.css';
 import BookLoader from "../components/BookLoader";
 import { loadEpubDocument } from "../utils/epubLoader";
+import { extractEpubData } from "../utils/epubHelper";
 // High-availability Cloudflare CDNJS worker (guaranteed application/javascript MIME type across Windows, Chrome, and all environments)
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
 
@@ -859,42 +860,29 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
   // Live session reading timer
   const [readingSeconds, setReadingSeconds] = useState(0);
 
-  // Robust resolution for EPUB data
+  // Robust resolution for EPUB data (only activates for true multi-section e-Books, never cover-only PDF shells)
   const resolvedEpubData = useMemo(() => {
-    let data = null;
-    if (book.pages && typeof book.pages === "object" && !Array.isArray(book.pages) && (book.pages.type === "epub" || book.pages.format === "epub" || book.pages.chapters)) {
-      data = book.pages;
-    } else if (book.epubData) {
-      data = book.epubData;
-    } else if (typeof book.pages === "string" && book.pages.includes("epub")) {
-      try {
-        const parsed = JSON.parse(book.pages);
-        if (parsed && typeof parsed === "object") data = parsed;
-      } catch (_) {}
-    } else if (typeof book.description === "string" && book.description.includes("__EPUB_DATA__:")) {
-      try {
-        const rawJson = book.description.split("__EPUB_DATA__:")[1].split("__CUSTOM_FILTERS__:")[0].trim();
-        data = JSON.parse(rawJson);
-      } catch (_) {}
-    }
+    const data = extractEpubData(book);
+    if (!data) return null;
 
-    if (data && book.pages && typeof book.pages === "object" && !Array.isArray(book.pages)) {
-      if (book.pages.coverPage?.pageCount && data.coverPage) {
-        data.coverPage.pageCount = book.pages.coverPage.pageCount;
+    const cloned = { ...data };
+    if (book.pages && typeof book.pages === "object" && !Array.isArray(book.pages)) {
+      if (book.pages.coverPage?.pageCount && cloned.coverPage) {
+        cloned.coverPage = { ...cloned.coverPage, pageCount: book.pages.coverPage.pageCount };
       }
-      if (book.pages.contentsPage?.pageCount && data.contentsPage) {
-        data.contentsPage.pageCount = book.pages.contentsPage.pageCount;
+      if (book.pages.contentsPage?.pageCount && cloned.contentsPage) {
+        cloned.contentsPage = { ...cloned.contentsPage, pageCount: book.pages.contentsPage.pageCount };
       }
-      if (Array.isArray(book.pages.chapters) && Array.isArray(data.chapters)) {
-        data.chapters.forEach((c, idx) => {
-          if (book.pages.chapters[idx]?.pageCount && !c.pageCount) {
-            c.pageCount = book.pages.chapters[idx].pageCount;
-          }
-        });
+      if (Array.isArray(book.pages.chapters) && Array.isArray(cloned.chapters)) {
+        cloned.chapters = cloned.chapters.map((c, idx) =>
+          book.pages.chapters[idx]?.pageCount && !c.pageCount
+            ? { ...c, pageCount: book.pages.chapters[idx].pageCount }
+            : c
+        );
       }
     }
-    return data;
-  }, [book.epubData, book.pages, book.description]);
+    return cloned;
+  }, [book]);
 
   const isEpub = Boolean(resolvedEpubData);
   const epubData = resolvedEpubData;

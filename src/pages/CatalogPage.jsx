@@ -9,8 +9,7 @@ import {
 import { fontDisplay, fontBody, getHomepageConfig } from "../theme";
 import AnimatedSweepButton from "../components/AnimatedSweepButton";
 import BookCover from "../components/BookCover";
-
-const isBookEpub = (b) => Boolean(b?.epubData || (b?.pages && typeof b?.pages === 'object' && !Array.isArray(b?.pages)));
+import { isBookEpub } from "../utils/epubHelper";
 
 function AutoMarquee({ items = [], speed = 36, className = "", renderItem }) {
   const trackRef = useRef(null);

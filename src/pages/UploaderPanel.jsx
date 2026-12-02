@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Plus, Trash2, UploadCloud, BookOpen, Edit2, ChevronLeft, ChevronRight, Layers, FileText, Sparkles, FolderUp, CheckCircle2, ChevronDown, ChevronUp, FileUp, HelpCircle, Download } from "lucide-react";
 import { palette, fontDisplay, getGenres, getPubTypes, getCustomHeadings, getPublishers } from "../theme";
 import { downloadCoverImage } from "../utils/downloadCover";
+import { extractEpubData, isBookEpub as checkIsBookEpub } from "../utils/epubHelper";
 import Button from "../components/Button";
 import { Field, Select, TextArea, Modal } from "../components/UI";
 
@@ -157,24 +158,16 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
     setEditingId(book.id);
     let parsedCustomFields = {};
     const rawDesc = book.description || "";
-    let epubData = book.epubData || null;
+    const epubData = extractEpubData(book);
 
     if (rawDesc.includes("\n\n__CUSTOM_FILTERS__:")) {
       try {
         parsedCustomFields = JSON.parse(rawDesc.split("\n\n__CUSTOM_FILTERS__:")[1].split("\n\n__EPUB_DATA__:")[0]);
       } catch (e) {}
     }
-    if (!epubData && rawDesc.includes("\n\n__EPUB_DATA__:")) {
-      try {
-        epubData = JSON.parse(rawDesc.split("\n\n__EPUB_DATA__:")[1].split("\n\n__CUSTOM_FILTERS__:")[0]);
-      } catch (e) {}
-    }
-    if (!epubData && book.pages && typeof book.pages === "object" && !Array.isArray(book.pages) && (book.pages.type === "epub" || book.pages.format === "epub")) {
-      epubData = book.pages;
-    }
 
     const cleanDesc = rawDesc.split("\n\n__CUSTOM_FILTERS__:")[0].split("\n\n__EPUB_DATA__:")[0];
-    const isEpub = Boolean(epubData || (book.pages && typeof book.pages === "object" && !Array.isArray(book.pages)));
+    const isEpub = Boolean(epubData);
 
     const initialChapters = epubData?.chapters?.length
       ? epubData.chapters.map((c, i) => ({
@@ -201,7 +194,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
       price: book.price !== undefined && book.price !== null ? book.price : "",
       color: book.color || spineChoices[0],
       firstPublish: book.firstPublish || "",
-      copyright: "",
+      copyright: book.copyright || "",
       printIsbn: book.printIsbn || "",
       onlineIsbn: book.onlineIsbn || "",
       description: cleanDesc,
@@ -226,6 +219,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
     e.preventDefault();
     setShowForm(false);
     
+    const isEpubUpload = form.uploadFormat === "epub";
     const pages = form.pagesText.split("\n---\n").map((p) => p.trim()).filter(Boolean);
     const newBook = {
       id: editingId || `b${Date.now()}`,
@@ -242,24 +236,37 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
       printIsbn: form.printIsbn,
       onlineIsbn: form.onlineIsbn,
       description: form.description + (Object.keys(form.customFields).length > 0 ? "\n\n__CUSTOM_FILTERS__:" + JSON.stringify(form.customFields) : ""),
-      totalPages: form.totalPages ? Number(form.totalPages) : (form.uploadFormat === "epub" ? form.chapters.length : null),
+      totalPages: form.totalPages ? Number(form.totalPages) : (isEpubUpload ? form.chapters.length : null),
       pages: pages.length ? pages : ["This book has no content pages yet."],
       pdfFile: form.pdfFile,
       coverImage: form.coverImage,
       pdfUrl: form.pdfUrl,
       coverUrl: form.coverUrl,
-      // EPUB Multi-section payloads
-      firstPageFile: form.firstPageFile,
-      firstPageUrl: form.firstPageUrl,
-      contentsPageFile: form.contentsPageFile,
-      contentsPageUrl: form.contentsPageUrl,
-      chapters: form.chapters
+      // Only send EPUB section payloads when actually using EPUB upload format
+      ...(isEpubUpload
+        ? {
+            firstPageFile: form.firstPageFile,
+            firstPageUrl: form.firstPageUrl,
+            contentsPageFile: form.contentsPageFile,
+            contentsPageUrl: form.contentsPageUrl,
+            chapters: form.chapters,
+          }
+        : {
+            firstPageFile: null,
+            firstPageUrl: null,
+            contentsPageFile: null,
+            contentsPageUrl: null,
+            chapters: [],
+            epubData: null,
+          }),
     };
 
     if (editingId) {
-      await onEditBook(editingId, newBook);
-      setForm(getFreshDefaultForm());
-      setEditingId(null);
+      const ok = await onEditBook(editingId, newBook);
+      if (ok !== false) {
+        setForm(getFreshDefaultForm());
+        setEditingId(null);
+      }
     } else {
       setCurrentPage(1);
       setPendingUpload(newBook);
@@ -272,9 +279,16 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
         });
       }, 250);
 
-      await onAddBook(newBook);
+      const ok = await onAddBook(newBook);
 
       clearInterval(progressInterval);
+      if (ok === false) {
+        setPendingUpload(null);
+        setUploadProgress(0);
+        setShowForm(true);
+        return;
+      }
+
       setUploadProgress(100);
 
       setTimeout(() => {
@@ -398,8 +412,8 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
 
           {paginatedBooks.map((b) => {
             const hasCover = Boolean(b.coverUrl && b.coverUrl !== "null" && b.coverUrl !== "undefined" && b.coverUrl.trim() !== "");
-            const isEpubBook = Boolean(b.epubData || (b.pages && typeof b.pages === 'object' && !Array.isArray(b.pages)));
-            const chapterTotal = b.epubData?.chapters?.length || (b.pages?.chapters?.length) || 0;
+            const isEpubBook = checkIsBookEpub(b);
+            const chapterTotal = isEpubBook ? (b.epubData?.chapters?.length || b.pages?.chapters?.length || 0) : 0;
             return (
             <div key={b.id} className={`flex gap-4 p-5 transition-all ${embedded ? 'rounded-2xl bg-white/60 backdrop-blur-xl border border-white/85 shadow-sm hover:bg-white/80 hover:-translate-y-0.5 hover:shadow-md' : 'rounded-xl border border-gray-100 bg-white shadow-sm hover:shadow-md'}`}>
               <div

@@ -9,8 +9,7 @@ import { daysUntil } from "../data/mockData";
 import AnimatedSweepButton from "../components/AnimatedSweepButton";
 import BookCover from "../components/BookCover";
 import { Modal } from "../components/UI";
-
-const isBookEpub = (b) => Boolean(b?.epubData || (b?.pages && typeof b?.pages === 'object' && !Array.isArray(b?.pages)));
+import { isBookEpub } from "../utils/epubHelper";
 
 // Wiley-Style Animated Details Button with Counter-Translation Mask
 function WileyDetailsButton({ onClick, className = "", fullWidth = false }) {
