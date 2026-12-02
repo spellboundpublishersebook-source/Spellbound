@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Plus, Trash2, UploadCloud, BookOpen, Edit2, ChevronLeft, ChevronRight, Layers, FileText, Sparkles, FolderUp, CheckCircle2, ChevronDown, ChevronUp, FileUp, HelpCircle, Download } from "lucide-react";
+import { Plus, Trash2, UploadCloud, BookOpen, Edit2, ChevronLeft, ChevronRight, Layers, FileText, Sparkles, FolderUp, CheckCircle2, ChevronDown, ChevronUp, FileUp, HelpCircle, Download, ArrowUpDown, Clock } from "lucide-react";
 import { palette, fontDisplay, getGenres, getPubTypes, getCustomHeadings, getPublishers } from "../theme";
 import { downloadCoverImage } from "../utils/downloadCover";
 import { extractEpubData, isBookEpub as checkIsBookEpub } from "../utils/epubHelper";
@@ -9,17 +9,72 @@ import { Field, Select, TextArea, Modal } from "../components/UI";
 const spineChoices = ["#8C3B3F", "#A97F45", "#2C4A3C", "#5A3B2E", "#41332A", "#6E2A34", "#1F3A30", "#9C7A44"];
 const BOOKS_PER_PAGE = 12;
 
+function getBookUploadTime(b) {
+  if (b?.createdAt) {
+    const ms = Date.parse(b.createdAt);
+    if (!Number.isNaN(ms)) return ms;
+  }
+  if (b?.created_at) {
+    const ms = Date.parse(b.created_at);
+    if (!Number.isNaN(ms)) return ms;
+  }
+  if (typeof b?.id === "string" && /^b\d{10,}$/.test(b.id)) {
+    const n = Number(b.id.slice(1));
+    if (!Number.isNaN(n)) return n;
+  }
+  return 0;
+}
+
+function formatUploadDateTime(ms) {
+  if (!ms || ms <= 0) return null;
+  try {
+    return new Date(ms).toLocaleString(undefined, {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
 export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBook, embedded, dbStatus, onNavigate }) {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
+  const [sortBy, setSortBy] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem("athenaeum_books_sort");
+      if (["default", "newest", "oldest", "title_asc", "title_desc"].includes(saved)) return saved;
+    } catch (_) {}
+    return "default";
+  });
   const listTopRef = useRef(null);
   const [genres, setGenres] = useState([]);
   const [pubTypes, setPubTypes] = useState([]);
   const [customHeadings, setCustomHeadings] = useState([]);
   const [publishers, setPublishers] = useState(getPublishers());
 
-  const totalBooks = books?.length || 0;
+  const sortedBooks = useMemo(() => {
+    const safeList = Array.isArray(books) ? [...books] : [];
+    if (sortBy === "newest") {
+      return safeList.sort((a, b) => getBookUploadTime(b) - getBookUploadTime(a));
+    }
+    if (sortBy === "oldest") {
+      return safeList.sort((a, b) => getBookUploadTime(a) - getBookUploadTime(b));
+    }
+    if (sortBy === "title_asc") {
+      return safeList.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+    }
+    if (sortBy === "title_desc") {
+      return safeList.sort((a, b) => (b.title || "").localeCompare(a.title || ""));
+    }
+    return safeList;
+  }, [books, sortBy]);
+
+  const totalBooks = sortedBooks.length;
   const totalPages = Math.max(1, Math.ceil(totalBooks / BOOKS_PER_PAGE));
   const safePage = Math.min(currentPage, totalPages);
 
@@ -30,10 +85,15 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
   }, [currentPage, totalPages]);
 
   const paginatedBooks = useMemo(() => {
-    const safeList = books || [];
     const startIndex = (safePage - 1) * BOOKS_PER_PAGE;
-    return safeList.slice(startIndex, startIndex + BOOKS_PER_PAGE);
-  }, [books, safePage]);
+    return sortedBooks.slice(startIndex, startIndex + BOOKS_PER_PAGE);
+  }, [sortedBooks, safePage]);
+
+  const handleSortChange = (nextSort) => {
+    setSortBy(nextSort);
+    setCurrentPage(1);
+    try { sessionStorage.setItem("athenaeum_books_sort", nextSort); } catch (_) {}
+  };
 
   const goToPage = (page) => {
     const next = Math.max(1, Math.min(page, totalPages));
@@ -351,6 +411,24 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
   const startItem = totalBooks === 0 ? 0 : (safePage - 1) * BOOKS_PER_PAGE + 1;
   const endItem = Math.min(safePage * BOOKS_PER_PAGE, totalBooks);
 
+  const sortControl = (
+    <div className="admin-glass-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-black/10">
+      <ArrowUpDown size={13} className="text-slate-600 shrink-0" />
+      <select
+        aria-label="Sort books by uploaded date and time"
+        value={sortBy}
+        onChange={(e) => handleSortChange(e.target.value)}
+        className="bg-transparent text-xs font-semibold text-[#111214] outline-none cursor-pointer pr-1"
+      >
+        <option value="default">Sort: Default Order</option>
+        <option value="newest">Uploaded: Newest First (Date &amp; Time)</option>
+        <option value="oldest">Uploaded: Oldest First (Date &amp; Time)</option>
+        <option value="title_asc">Title: A → Z</option>
+        <option value="title_desc">Title: Z → A</option>
+      </select>
+    </div>
+  );
+
   return (
     <div ref={listTopRef} className={embedded ? "scroll-mt-24" : "scroll-mt-20 admin-glass-backdrop min-h-[calc(100vh-64px)] py-8 px-4 sm:px-6"}>
       <div className={containerCls}>
@@ -363,7 +441,10 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
               </div>
               <p className="text-sm mt-1 text-slate-700">Add new titles to the catalog with cover artwork, metadata, and PDF content.</p>
             </div>
-            <Button onClick={() => { setEditingId(null); setForm(getFreshDefaultForm()); setShowForm(true); }}><Plus size={16} strokeWidth={2.2} /> Publish new book</Button>
+            <div className="flex flex-wrap items-center gap-3">
+              {sortControl}
+              <Button onClick={() => { setEditingId(null); setForm(getFreshDefaultForm()); setShowForm(true); }}><Plus size={16} strokeWidth={2.2} /> Publish new book</Button>
+            </div>
           </div>
         )}
         {embedded && (
@@ -375,6 +456,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
                   Showing <strong className="text-[#111214]">{startItem}–{endItem}</strong> of <strong className="text-[#111214]">{totalBooks}</strong> · Page {safePage}/{totalPages}
                 </span>
               )}
+              {sortControl}
             </div>
             <button
               type="button"
@@ -438,6 +520,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
             const hasCover = Boolean(b.coverUrl && b.coverUrl !== "null" && b.coverUrl !== "undefined" && b.coverUrl.trim() !== "");
             const isEpubBook = checkIsBookEpub(b);
             const chapterTotal = isEpubBook ? (b.epubData?.chapters?.length || b.pages?.chapters?.length || 0) : 0;
+            const uploadedText = formatUploadDateTime(getBookUploadTime(b));
             return (
             <div key={b.id} className={`flex gap-4 p-5 transition-all ${embedded ? 'rounded-2xl bg-white/60 backdrop-blur-xl border border-white/85 shadow-sm hover:bg-white/80 hover:-translate-y-0.5 hover:shadow-md' : 'rounded-xl border border-gray-100 bg-white shadow-sm hover:shadow-md'}`}>
               <div
@@ -472,6 +555,12 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
                 <span className="text-xs text-black mt-0.5 font-medium">
                   {isEpubBook ? `${chapterTotal} chapters` : `${b.totalPages || b.pages?.length || 0} pages`}
                 </span>
+                {uploadedText && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 mt-1 font-medium">
+                    <Clock size={11} className="shrink-0 text-slate-500" />
+                    Uploaded: {uploadedText}
+                  </span>
+                )}
                 
                 <div className="mt-auto pt-3 flex flex-wrap items-center gap-2">
                   <button

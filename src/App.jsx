@@ -1583,7 +1583,9 @@ export default function App() {
         pages: finalPages,
         pdfUrl: pdfurl,
         coverUrl: coverurl,
-        epubData
+        epubData,
+        createdAt: new Date().toISOString(),
+        uploadedBy: session?.id || "admin"
       }, ...prev]);
       return true;
     } catch (err) {

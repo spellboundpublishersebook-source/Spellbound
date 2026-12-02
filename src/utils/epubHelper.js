@@ -90,6 +90,8 @@ export function normalizeBookFromDb(dbBook) {
     epubData,
     pdfUrl: dbBook.pdfurl,
     coverUrl: dbBook.coverurl,
+    createdAt: dbBook.created_at || null,
+    uploadedBy: dbBook.uploaded_by || null,
   };
 }
 
