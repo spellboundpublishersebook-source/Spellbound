@@ -1849,8 +1849,8 @@ export default function App() {
       {view === "authors" && <AuthorsPage books={availableBooks} featuredAuthors={featuredAuthors} onNavigate={navigate} />}
       {view === "book-details" && openBook && <BookDetailsPage book={openBook} onNavigate={navigate} session={session} />}
       {view.startsWith("page:") && <StaticPage title={getPages()[view.split(":")[1]]?.title} content={getPages()[view.split(":")[1]]?.content} onNavigate={navigate} />}
-      {view === "login" && <LoginPage onLogin={handleLogin} />}
-      {view === "login-admin" && <LoginPage onLogin={handleLogin} mode="admin" />}
+      {view === "login" && !session && <LoginPage onLogin={handleLogin} />}
+      {view === "login-admin" && session?.role !== "admin" && <LoginPage onLogin={handleLogin} mode="admin" />}
       {view === "login-reader" && <LoginPage onLogin={handleLogin} mode="reader" />}
       {view === "trial" && <TrialPage onRequestTrial={handleRequestTrial} onNavigate={navigate} />}
 
@@ -1917,7 +1917,7 @@ export default function App() {
         )
       )}
 
-      {view === "admin" && (
+      {(view === "admin" || (view === "login-admin" && session?.role === "admin")) && (
         session?.role === "admin" ? (
           <AdminPanel
             books={books} licenses={licenses} uploaders={uploaders} trialRequests={trialRequests} readers={readers} subscribers={subscribers} emailTemplates={emailTemplates}

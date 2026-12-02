@@ -713,9 +713,18 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
                           type="file" 
                           accept="image/*" 
                           className="w-full text-xs text-slate-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-[#111214] file:text-[#F5F23B] hover:file:opacity-90 cursor-pointer" 
-                          onChange={(e) => setForm({ ...form, coverImage: e.target.files[0] })}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            setForm((prev) => ({ ...prev, coverImage: f }));
+                          }}
                           onCancel={(e) => e.stopPropagation()}
                         />
+                        {form.coverImage && (
+                          <div className="mt-2 text-[11px] text-emerald-700 font-semibold flex items-center gap-1.5 truncate">
+                            <CheckCircle2 size={12} className="shrink-0" />
+                            <span className="truncate">{form.coverImage.name} ({(form.coverImage.size / (1024 * 1024)).toFixed(2)} MB)</span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -736,11 +745,23 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
                         <input 
                           id="book-pdf-file"
                           type="file" 
-                          accept="application/pdf" 
+                          accept="application/pdf,.pdf" 
                           className="w-full text-xs text-slate-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-[#111214] file:text-[#F5F23B] hover:file:opacity-90 cursor-pointer" 
-                          onChange={(e) => setForm({ ...form, pdfFile: e.target.files[0] })}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            setForm((prev) => ({ ...prev, pdfFile: f }));
+                          }}
                           onCancel={(e) => e.stopPropagation()}
                         />
+                        {form.pdfFile && (
+                          <div className={`mt-2 text-[11px] font-semibold flex items-center gap-1.5 truncate ${form.pdfFile.size > 50 * 1024 * 1024 ? "text-amber-700" : "text-emerald-700"}`}>
+                            <CheckCircle2 size={12} className="shrink-0" />
+                            <span className="truncate">
+                              {form.pdfFile.name} ({(form.pdfFile.size / (1024 * 1024)).toFixed(2)} MB)
+                              {form.pdfFile.size > 50 * 1024 * 1024 ? " — Exceeds 50 MB limit!" : ""}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
