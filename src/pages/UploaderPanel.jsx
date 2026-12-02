@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Plus, Trash2, UploadCloud, BookOpen, Edit2, ChevronLeft, ChevronRight, Layers, FileText, Sparkles, FolderUp, CheckCircle2, ChevronDown, ChevronUp, FileUp, HelpCircle, Download, ArrowUpDown, Clock } from "lucide-react";
+import { Plus, Trash2, UploadCloud, BookOpen, Edit2, ChevronLeft, ChevronRight, Layers, FileText, Sparkles, FolderUp, CheckCircle2, ChevronDown, ChevronUp, FileUp, HelpCircle, Download, ArrowUpDown, Clock, Search, X } from "lucide-react";
 import { palette, fontDisplay, getGenres, getPubTypes, getCustomHeadings, getPublishers } from "../theme";
 import { downloadCoverImage } from "../utils/downloadCover";
 import { extractEpubData, isBookEpub as checkIsBookEpub } from "../utils/epubHelper";
@@ -44,6 +44,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
+  const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState(() => {
     try {
       const saved = sessionStorage.getItem("athenaeum_books_sort");
@@ -58,7 +59,19 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
   const [publishers, setPublishers] = useState(getPublishers());
 
   const sortedBooks = useMemo(() => {
-    const safeList = Array.isArray(books) ? [...books] : [];
+    const q = searchQuery.trim().toLowerCase();
+    const baseList = Array.isArray(books) ? books : [];
+    const safeList = q
+      ? baseList.filter((b) =>
+          (b.title || "").toLowerCase().includes(q) ||
+          (b.author || "").toLowerCase().includes(q) ||
+          (b.genre || "").toLowerCase().includes(q) ||
+          (b.publisher || "").toLowerCase().includes(q) ||
+          (b.pubType || "").toLowerCase().includes(q) ||
+          (b.printIsbn || "").toLowerCase().includes(q) ||
+          (b.onlineIsbn || "").toLowerCase().includes(q)
+        )
+      : [...baseList];
     if (sortBy === "newest") {
       return safeList.sort((a, b) => getBookUploadTime(b) - getBookUploadTime(a));
     }
@@ -72,7 +85,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
       return safeList.sort((a, b) => (b.title || "").localeCompare(a.title || ""));
     }
     return safeList;
-  }, [books, sortBy]);
+  }, [books, sortBy, searchQuery]);
 
   const totalBooks = sortedBooks.length;
   const totalPages = Math.max(1, Math.ceil(totalBooks / BOOKS_PER_PAGE));
@@ -93,6 +106,11 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
     setSortBy(nextSort);
     setCurrentPage(1);
     try { sessionStorage.setItem("athenaeum_books_sort", nextSort); } catch (_) {}
+  };
+
+  const handleSearchChange = (val) => {
+    setSearchQuery(val);
+    setCurrentPage(1);
   };
 
   const goToPage = (page) => {
@@ -411,6 +429,30 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
   const startItem = totalBooks === 0 ? 0 : (safePage - 1) * BOOKS_PER_PAGE + 1;
   const endItem = Math.min(safePage * BOOKS_PER_PAGE, totalBooks);
 
+  const searchControl = (
+    <div className="admin-glass-pill inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-black/10 min-w-[210px] sm:w-64 flex-1 sm:flex-initial">
+      <Search size={13} className="text-slate-600 shrink-0" />
+      <input
+        type="text"
+        aria-label="Search books by title, author, genre, publisher, or ISBN"
+        value={searchQuery}
+        onChange={(e) => handleSearchChange(e.target.value)}
+        placeholder="Search title, author, genre, ISBN..."
+        className="w-full bg-transparent text-xs font-medium text-[#111214] placeholder:text-slate-500 outline-none"
+      />
+      {searchQuery && (
+        <button
+          type="button"
+          onClick={() => handleSearchChange("")}
+          aria-label="Clear book search"
+          className="text-slate-500 hover:text-black cursor-pointer shrink-0"
+        >
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  );
+
   const sortControl = (
     <div className="admin-glass-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-black/10">
       <ArrowUpDown size={13} className="text-slate-600 shrink-0" />
@@ -441,7 +483,8 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
               </div>
               <p className="text-sm mt-1 text-slate-700">Add new titles to the catalog with cover artwork, metadata, and PDF content.</p>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {searchControl}
               {sortControl}
               <Button onClick={() => { setEditingId(null); setForm(getFreshDefaultForm()); setShowForm(true); }}><Plus size={16} strokeWidth={2.2} /> Publish new book</Button>
             </div>
@@ -449,13 +492,14 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
         )}
         {embedded && (
           <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1">
               {dbIndicator}
               {totalBooks > 0 && (
                 <span className="admin-glass-pill px-3 py-1.5 rounded-full text-xs font-semibold text-slate-700">
                   Showing <strong className="text-[#111214]">{startItem}–{endItem}</strong> of <strong className="text-[#111214]">{totalBooks}</strong> · Page {safePage}/{totalPages}
                 </span>
               )}
+              {searchControl}
               {sortControl}
             </div>
             <button
@@ -601,6 +645,23 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
             );
           })}
         </div>
+
+        {paginatedBooks.length === 0 && !pendingUpload && (
+          <div className="my-6 p-8 rounded-2xl admin-glass-panel text-center border border-white/80">
+            <p className="text-sm font-bold text-[#111214] mb-1">
+              {searchQuery ? `No books found matching "${searchQuery}"` : "No books published yet"}
+            </p>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => handleSearchChange("")}
+                className="mt-2 inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#111214] text-[#F5F23B] text-xs font-bold cursor-pointer hover:opacity-90"
+              >
+                <X size={12} /> Clear search
+              </button>
+            )}
+          </div>
+        )}
 
         {totalPages > 1 && (
           <nav
