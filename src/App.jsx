@@ -13,6 +13,7 @@ import StaticPage from "./pages/StaticPage";
 import { supabase } from "./supabaseClient";
 import { getPages, fetchSettingsFromDB } from "./theme";
 import { normalizeBookFromDb, hasValidEpubSections } from "./utils/epubHelper";
+import { uploadSmartStorageFile, deleteSmartStorageFile } from "./utils/chunkedStorage";
 import {
   initialBooks, initialLicenses, initialUploaders, initialTrialRequests,
   superAdmin, addMonths, today, daysUntil, genPassword,
@@ -1439,39 +1440,29 @@ export default function App() {
     setFeaturedAuthors((prev) => prev.filter((a) => a.id !== id));
   }
 
-  async function handleAddBook(book) {
+  async function handleAddBook(book, onProgress = null) {
     try {
       let pdfurl = null;
       let coverurl = null;
 
       if (book.pdfFile) {
-        const fileExt = (book.pdfFile.name.split('.').pop() || 'pdf').toLowerCase();
-        const fileName = `${book.id}.${fileExt}`;
-        const { error } = await supabase.storage.from('pdfs').upload(fileName, book.pdfFile, {
-          upsert: true,
-          contentType: book.pdfFile.type || 'application/pdf'
-        });
+        const { url, error } = await uploadSmartStorageFile('pdfs', book.id, book.pdfFile, onProgress);
         if (error) {
           console.error("PDF upload error:", error);
-          alert("Failed to upload PDF file: " + error.message);
+          alert("Failed to upload PDF file: " + (error.message || String(error)));
           return false;
         }
-        pdfurl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+        pdfurl = url;
       }
       
       if (book.coverImage) {
-        const fileExt = (book.coverImage.name.split('.').pop() || 'png').toLowerCase();
-        const fileName = `${book.id}.${fileExt}`;
-        const { error } = await supabase.storage.from('covers').upload(fileName, book.coverImage, {
-          upsert: true,
-          contentType: book.coverImage.type || undefined
-        });
+        const { url, error } = await uploadSmartStorageFile('covers', book.id, book.coverImage);
         if (error) {
           console.error("Cover upload error:", error);
-          alert("Failed to upload cover image: " + error.message);
+          alert("Failed to upload cover image: " + (error.message || String(error)));
           return false;
         }
-        coverurl = supabase.storage.from('covers').getPublicUrl(fileName).data.publicUrl;
+        coverurl = url;
       }
 
       // Handle EPUB / Multi-section uploads ONLY when user explicitly chose "epub" format
@@ -1481,26 +1472,24 @@ export default function App() {
       if (isEpubFormat) {
         let firstPageUrl = book.firstPageUrl || null;
         if (book.firstPageFile) {
-          const ext = (book.firstPageFile.name.split('.').pop() || 'pdf').toLowerCase();
-          const fileName = `${book.id}_first_page_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, book.firstPageFile, {
-            upsert: true,
-            contentType: book.firstPageFile.type || undefined
-          });
-          if (error) console.error("First page upload error:", error);
-          else firstPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+          const { url, error } = await uploadSmartStorageFile('pdfs', `${book.id}_first_page_${Date.now()}`, book.firstPageFile, onProgress);
+          if (error) {
+            console.error("First page upload error:", error);
+            alert("Failed to upload front matter file: " + (error.message || String(error)));
+            return false;
+          }
+          firstPageUrl = url;
         }
 
         let contentsPageUrl = book.contentsPageUrl || null;
         if (book.contentsPageFile) {
-          const ext = (book.contentsPageFile.name.split('.').pop() || 'pdf').toLowerCase();
-          const fileName = `${book.id}_contents_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, book.contentsPageFile, {
-            upsert: true,
-            contentType: book.contentsPageFile.type || undefined
-          });
-          if (error) console.error("Contents page upload error:", error);
-          else contentsPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+          const { url, error } = await uploadSmartStorageFile('pdfs', `${book.id}_contents_${Date.now()}`, book.contentsPageFile, onProgress);
+          if (error) {
+            console.error("Contents page upload error:", error);
+            alert("Failed to upload contents file: " + (error.message || String(error)));
+            return false;
+          }
+          contentsPageUrl = url;
         }
 
         const uploadedChapters = [];
@@ -1509,14 +1498,21 @@ export default function App() {
           const chap = chaptersList[i];
           let chapUrl = chap.url || null;
           if (chap.file) {
-            const ext = (chap.file.name.split('.').pop() || 'pdf').toLowerCase();
-            const fileName = `${book.id}_chap_${chap.number || i + 1}_${Date.now()}.${ext}`;
-            const { error } = await supabase.storage.from('pdfs').upload(fileName, chap.file, {
-              upsert: true,
-              contentType: chap.file.type || undefined
-            });
-            if (error) console.error(`Chapter ${i + 1} upload error:`, error);
-            else chapUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+            const { url, error } = await uploadSmartStorageFile(
+              'pdfs',
+              `${book.id}_chap_${chap.number || i + 1}_${Date.now()}`,
+              chap.file,
+              (p) => onProgress && onProgress({
+                ...p,
+                detail: `Chapter ${i + 1}: ${p.detail}`
+              })
+            );
+            if (error) {
+              console.error(`Chapter ${i + 1} upload error:`, error);
+              alert(`Failed to upload Chapter ${i + 1}: ` + (error.message || String(error)));
+              return false;
+            }
+            chapUrl = url;
           }
           uploadedChapters.push({
             id: chap.id || `chap-${i + 1}`,
@@ -1597,39 +1593,36 @@ export default function App() {
     }
   }
   
-  async function handleEditBook(id, updatedBook) {
+  async function handleEditBook(id, updatedBook, onProgress = null) {
     try {
+      const existingBook = books.find(b => b.id === id);
       let pdfurl = updatedBook.pdfUrl || null;
       let coverurl = updatedBook.coverUrl || null;
 
       if (updatedBook.pdfFile) {
-        const fileExt = (updatedBook.pdfFile.name.split('.').pop() || 'pdf').toLowerCase();
-        const fileName = `${id}_${Date.now()}.${fileExt}`;
-        const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.pdfFile, {
-          upsert: true,
-          contentType: updatedBook.pdfFile.type || 'application/pdf'
-        });
+        const { url, error } = await uploadSmartStorageFile('pdfs', `${id}_${Date.now()}`, updatedBook.pdfFile, onProgress);
         if (error) {
           console.error("PDF upload error:", error);
-          alert("Failed to upload new PDF file: " + error.message);
+          alert("Failed to upload new PDF file: " + (error.message || String(error)));
           return false;
         }
-        pdfurl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+        if (existingBook?.pdfUrl && existingBook.pdfUrl !== url) {
+          deleteSmartStorageFile('pdfs', existingBook.pdfUrl);
+        }
+        pdfurl = url;
       }
       
       if (updatedBook.coverImage) {
-        const fileExt = (updatedBook.coverImage.name.split('.').pop() || 'png').toLowerCase();
-        const fileName = `${id}_${Date.now()}.${fileExt}`;
-        const { error } = await supabase.storage.from('covers').upload(fileName, updatedBook.coverImage, {
-          upsert: true,
-          contentType: updatedBook.coverImage.type || undefined
-        });
+        const { url, error } = await uploadSmartStorageFile('covers', `${id}_${Date.now()}`, updatedBook.coverImage);
         if (error) {
           console.error("Cover upload error:", error);
-          alert("Failed to upload new cover image: " + error.message);
+          alert("Failed to upload new cover image: " + (error.message || String(error)));
           return false;
         }
-        coverurl = supabase.storage.from('covers').getPublicUrl(fileName).data.publicUrl;
+        if (existingBook?.coverUrl && existingBook.coverUrl !== url) {
+          deleteSmartStorageFile('covers', existingBook.coverUrl);
+        }
+        coverurl = url;
       }
 
       // Handle EPUB / Multi-section uploads ONLY when format is "epub"
@@ -1639,24 +1632,22 @@ export default function App() {
       if (isEpubFormat) {
         let firstPageUrl = updatedBook.firstPageUrl || null;
         if (updatedBook.firstPageFile) {
-          const ext = (updatedBook.firstPageFile.name.split('.').pop() || 'pdf').toLowerCase();
-          const fileName = `${id}_first_page_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.firstPageFile, {
-            upsert: true,
-            contentType: updatedBook.firstPageFile.type || undefined
-          });
-          if (!error) firstPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+          const { url, error } = await uploadSmartStorageFile('pdfs', `${id}_first_page_${Date.now()}`, updatedBook.firstPageFile, onProgress);
+          if (error) {
+            alert("Failed to upload front matter file: " + (error.message || String(error)));
+            return false;
+          }
+          firstPageUrl = url;
         }
 
         let contentsPageUrl = updatedBook.contentsPageUrl || null;
         if (updatedBook.contentsPageFile) {
-          const ext = (updatedBook.contentsPageFile.name.split('.').pop() || 'pdf').toLowerCase();
-          const fileName = `${id}_contents_${Date.now()}.${ext}`;
-          const { error } = await supabase.storage.from('pdfs').upload(fileName, updatedBook.contentsPageFile, {
-            upsert: true,
-            contentType: updatedBook.contentsPageFile.type || undefined
-          });
-          if (!error) contentsPageUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+          const { url, error } = await uploadSmartStorageFile('pdfs', `${id}_contents_${Date.now()}`, updatedBook.contentsPageFile, onProgress);
+          if (error) {
+            alert("Failed to upload contents file: " + (error.message || String(error)));
+            return false;
+          }
+          contentsPageUrl = url;
         }
 
         const uploadedChapters = [];
@@ -1665,13 +1656,20 @@ export default function App() {
           const chap = chaptersList[i];
           let chapUrl = chap.url || null;
           if (chap.file) {
-            const ext = (chap.file.name.split('.').pop() || 'pdf').toLowerCase();
-            const fileName = `${id}_chap_${chap.number || i + 1}_${Date.now()}.${ext}`;
-            const { error } = await supabase.storage.from('pdfs').upload(fileName, chap.file, {
-              upsert: true,
-              contentType: chap.file.type || undefined
-            });
-            if (!error) chapUrl = supabase.storage.from('pdfs').getPublicUrl(fileName).data.publicUrl;
+            const { url, error } = await uploadSmartStorageFile(
+              'pdfs',
+              `${id}_chap_${chap.number || i + 1}_${Date.now()}`,
+              chap.file,
+              (p) => onProgress && onProgress({
+                ...p,
+                detail: `Chapter ${i + 1}: ${p.detail}`
+              })
+            );
+            if (error) {
+              alert(`Failed to upload Chapter ${i + 1}: ` + (error.message || String(error)));
+              return false;
+            }
+            chapUrl = url;
           }
           uploadedChapters.push({
             id: chap.id || `chap-${i + 1}`,
@@ -1758,11 +1756,21 @@ export default function App() {
 
   async function handleDeleteBook(id) {
     try {
+      const targetBook = books.find(b => b.id === id);
       const { error } = await supabase.from('books').delete().eq('id', id);
       if (error) {
         console.error("Error deleting book from Supabase:", error);
         alert("Database error deleting book: " + error.message);
         return false;
+      }
+      if (targetBook) {
+        deleteSmartStorageFile('pdfs', targetBook.pdfUrl);
+        deleteSmartStorageFile('covers', targetBook.coverUrl);
+        if (targetBook.epubData) {
+          deleteSmartStorageFile('pdfs', targetBook.epubData.firstPage?.url);
+          deleteSmartStorageFile('pdfs', targetBook.epubData.contentsPage?.url);
+          (targetBook.epubData.chapters || []).forEach(c => deleteSmartStorageFile('pdfs', c?.url));
+        }
       }
       setBooks((prev) => prev.filter((b) => b.id !== id));
       return true;

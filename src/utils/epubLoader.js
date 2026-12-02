@@ -1,3 +1,5 @@
+import { fetchSmartDocumentBuffer } from "./chunkedStorage.js";
+
 /**
  * Lightweight, zero-dependency browser-native EPUB parser & extractor.
  * Uses native Web APIs (DataView, TextDecoder, DecompressionStream, Blob, URL.createObjectURL)
@@ -203,11 +205,7 @@ function getEpubPaletteCss(colorMode, theme) {
  * and returns helper methods for rendering individual pages.
  */
 export async function loadEpubDocument(url) {
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`Failed to fetch e-Book: ${resp.status} ${resp.statusText}`);
-  }
-  const arrayBuffer = await resp.arrayBuffer();
+  const arrayBuffer = await fetchSmartDocumentBuffer(url, { bucket: "pdfs" });
 
   const archive = await parseEpubArchive(arrayBuffer);
 

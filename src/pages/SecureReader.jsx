@@ -18,6 +18,7 @@ import 'react-pdf/dist/esm/Page/TextLayer.css';
 import BookLoader from "../components/BookLoader";
 import { loadEpubDocument } from "../utils/epubLoader";
 import { extractEpubData } from "../utils/epubHelper";
+import { fetchSmartDocumentBuffer, isChunkedManifestUrl } from "../utils/chunkedStorage";
 // High-availability Cloudflare CDNJS worker (guaranteed application/javascript MIME type across Windows, Chrome, and all environments)
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
 
@@ -895,8 +896,9 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
     }
     if (epubData.firstPage?.url) {
       const url = epubData.firstPage.url;
-      const isImg = /\.(png|jpe?g|webp|gif)$/i.test(url);
-      const isEpubFile = /\.epub$/i.test(url);
+      const fname = epubData.firstPage.fileName || "";
+      const isImg = /\.(png|jpe?g|webp|gif)$/i.test(url) || /__(png|jpe?g|webp|gif)_manifest\.json/i.test(url) || /\.(png|jpe?g|webp|gif)$/i.test(fname);
+      const isEpubFile = /\.epub$/i.test(url) || /__epub_manifest\.json/i.test(url) || /\.epub$/i.test(fname);
       list.push({
         id: "firstPage",
         title: epubData.firstPage.fileName || "First Page / Front Matter",
@@ -907,8 +909,9 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
     }
     if (epubData.contentsPage?.url) {
       const url = epubData.contentsPage.url;
-      const isImg = /\.(png|jpe?g|webp|gif)$/i.test(url);
-      const isEpubFile = /\.epub$/i.test(url);
+      const fname = epubData.contentsPage.fileName || "";
+      const isImg = /\.(png|jpe?g|webp|gif)$/i.test(url) || /__(png|jpe?g|webp|gif)_manifest\.json/i.test(url) || /\.(png|jpe?g|webp|gif)$/i.test(fname);
+      const isEpubFile = /\.epub$/i.test(url) || /__epub_manifest\.json/i.test(url) || /\.epub$/i.test(fname);
       list.push({
         id: "contents",
         title: epubData.contentsPage.fileName || "Contents Page",
@@ -921,8 +924,9 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
       epubData.chapters.forEach((chap, idx) => {
         if (!chap.url) return;
         const chapId = chap.id || `chap-${idx + 1}`;
-        const isImg = /\.(png|jpe?g|webp|gif)$/i.test(chap.url);
-        const isEpubFile = /\.epub$/i.test(chap.url);
+        const fname = chap.fileName || "";
+        const isImg = /\.(png|jpe?g|webp|gif)$/i.test(chap.url) || /__(png|jpe?g|webp|gif)_manifest\.json/i.test(chap.url) || /\.(png|jpe?g|webp|gif)$/i.test(fname);
+        const isEpubFile = /\.epub$/i.test(chap.url) || /__epub_manifest\.json/i.test(chap.url) || /\.epub$/i.test(fname);
         list.push({
           id: chapId,
           title: chap.title || `Chapter ${chap.number || idx + 1}`,
@@ -984,9 +988,10 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
     : book.pdfUrl;
 
   // Resilient multi-tier PDF document source and auto-recovery states
-  const [documentSource, setDocumentSource] = useState(() => activeDocumentUrl);
+  const [documentSource, setDocumentSource] = useState(() => (isChunkedManifestUrl(activeDocumentUrl) ? null : activeDocumentUrl));
   const [documentLoadState, setDocumentLoadState] = useState("loading"); // "loading" | "retrying" | "success" | "error"
   const [documentErrorDetails, setDocumentErrorDetails] = useState(null);
+  const [chunkLoadStatus, setChunkLoadStatus] = useState("");
   const [retryCount, setRetryCount] = useState(0);
   const docBufferCacheRef = useRef(new Map());
 
@@ -998,92 +1003,74 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
     isEvalSupported: false,
   }), []);
 
+  const fetchResilientPdfBuffer = useCallback(async (rawUrl, attempt = 1, onProgress = null) => {
+    if (!rawUrl) throw new Error("No document URL provided");
+    if (attempt > 1) {
+      await new Promise((res) => setTimeout(res, attempt * 600));
+    }
+    return fetchSmartDocumentBuffer(rawUrl, { bucket: "pdfs", onProgress });
+  }, []);
+
   useEffect(() => {
     if (!activeDocumentUrl) {
       setDocumentSource(null);
       setDocumentLoadState("idle");
       setDocumentErrorDetails(null);
+      setChunkLoadStatus("");
       setRetryCount(0);
       return;
     }
 
     const cached = docBufferCacheRef.current.get(activeDocumentUrl);
     if (cached) {
-      setDocumentSource({ data: cached });
+      setDocumentSource({ data: cached.slice(0) });
       setDocumentLoadState("success");
       setDocumentErrorDetails(null);
+      setChunkLoadStatus("");
       return;
+    }
+
+    if (isChunkedManifestUrl(activeDocumentUrl)) {
+      let cancelled = false;
+      setDocumentSource(null);
+      setDocumentLoadState("loading");
+      setDocumentErrorDetails(null);
+      setChunkLoadStatus("Preparing multi-part document...");
+      setRetryCount(0);
+
+      fetchResilientPdfBuffer(activeDocumentUrl, 1, (prog) => {
+        if (!cancelled && prog) {
+          setChunkLoadStatus(`Loading document parts (${prog.completed}/${prog.total}) • ${prog.percent}%`);
+        }
+      })
+        .then((buffer) => {
+          if (cancelled) return;
+          if (buffer && buffer.byteLength > 0) {
+            docBufferCacheRef.current.set(activeDocumentUrl, buffer);
+            setDocumentSource({ data: buffer.slice(0) });
+            setChunkLoadStatus("");
+          } else {
+            throw new Error("Empty document received");
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setDocumentLoadState("error");
+          setChunkLoadStatus("");
+          setDocumentErrorDetails(err?.message || "Failed to load multi-part document.");
+        });
+
+      return () => {
+        cancelled = true;
+      };
     }
 
     setDocumentSource(activeDocumentUrl);
     setDocumentLoadState("loading");
     setDocumentErrorDetails(null);
+    setChunkLoadStatus("");
     setRetryCount(0);
-  }, [activeDocumentUrl]);
-
-  const fetchResilientPdfBuffer = useCallback(async (rawUrl, attempt = 1) => {
-    if (!rawUrl) throw new Error("No document URL provided");
-
-    let targetUrl = rawUrl;
-
-    // Supabase signed URL auto-healing if direct public fetch returns 401/403 or on retry
-    if (attempt >= 2 && targetUrl.includes("/storage/v1/object/")) {
-      try {
-        let storagePath = null;
-        if (targetUrl.includes("/storage/v1/object/public/pdfs/")) {
-          storagePath = targetUrl.split("/storage/v1/object/public/pdfs/")[1]?.split("?")[0];
-        } else if (targetUrl.includes("/storage/v1/object/sign/pdfs/")) {
-          storagePath = targetUrl.split("/storage/v1/object/sign/pdfs/")[1]?.split("?")[0];
-        } else if (targetUrl.includes("/pdfs/")) {
-          storagePath = targetUrl.split("/pdfs/")[1]?.split("?")[0];
-        }
-
-        if (storagePath) {
-          const decodedPath = decodeURIComponent(storagePath);
-          const { data: signedData, error: signErr } = await supabase.storage
-            .from("pdfs")
-            .createSignedUrl(decodedPath, 7200);
-
-          if (!signErr && signedData?.signedUrl) {
-            targetUrl = signedData.signedUrl;
-          }
-        }
-      } catch (signEx) {
-        console.warn("Could not generate fresh signed URL during recovery:", signEx);
-      }
-    }
-
-    if (attempt > 1) {
-      await new Promise((res) => setTimeout(res, attempt * 600));
-    }
-
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-    try {
-      const fetchUrl = attempt > 1
-        ? `${targetUrl}${targetUrl.includes("?") ? "&" : "?"}_r=${Date.now()}`
-        : targetUrl;
-
-      const res = await fetch(fetchUrl, {
-        signal: controller.signal,
-        mode: "cors",
-        headers: { Accept: "application/pdf,*/*" },
-      });
-
-      clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        throw new Error(`Storage responded with HTTP ${res.status}: ${res.statusText}`);
-      }
-
-      const buffer = await res.arrayBuffer();
-      return buffer;
-    } catch (err) {
-      clearTimeout(timeoutId);
-      throw err;
-    }
-  }, []);
+  }, [activeDocumentUrl, fetchResilientPdfBuffer]);
 
   const handleDocumentError = useCallback(async (err) => {
     console.warn("PDF stream load error encountered:", err);
@@ -1104,11 +1091,14 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
       setRetryCount(nextAttempt);
 
       try {
-        const buffer = await fetchResilientPdfBuffer(activeDocumentUrl, nextAttempt);
+        const buffer = await fetchResilientPdfBuffer(activeDocumentUrl, nextAttempt, (prog) => {
+          if (prog) setChunkLoadStatus(`Loading document parts (${prog.completed}/${prog.total}) • ${prog.percent}%`);
+        });
         if (buffer && buffer.byteLength > 0) {
           docBufferCacheRef.current.set(activeDocumentUrl, buffer);
-          setDocumentSource({ data: buffer });
+          setDocumentSource({ data: buffer.slice(0) });
           setDocumentLoadState("loading");
+          setChunkLoadStatus("");
           return;
         }
       } catch (recoveryErr) {
@@ -1117,6 +1107,7 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
     }
 
     setDocumentLoadState("error");
+    setChunkLoadStatus("");
     setDocumentErrorDetails(
       err?.message?.includes("Missing PDF") || err?.message?.includes("Unexpected server response")
         ? "The document download was interrupted by network instability."
@@ -1132,15 +1123,24 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
     pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
 
     try {
-      const buffer = await fetchResilientPdfBuffer(activeDocumentUrl, 3);
+      const buffer = await fetchResilientPdfBuffer(activeDocumentUrl, 2, (prog) => {
+        if (prog) setChunkLoadStatus(`Loading document parts (${prog.completed}/${prog.total}) • ${prog.percent}%`);
+      });
       if (buffer && buffer.byteLength > 0) {
         docBufferCacheRef.current.set(activeDocumentUrl, buffer);
-        setDocumentSource({ data: buffer });
+        setDocumentSource({ data: buffer.slice(0) });
         setDocumentLoadState("loading");
+        setChunkLoadStatus("");
         return;
       }
     } catch (err) {
       console.error("Manual retry failed:", err);
+    }
+    if (isChunkedManifestUrl(activeDocumentUrl)) {
+      setDocumentLoadState("error");
+      setChunkLoadStatus("");
+      setDocumentErrorDetails("Unable to reassemble multi-part document. Please check your connection and try again.");
+      return;
     }
     // Fallback cache-busted direct load
     setDocumentSource(`${activeDocumentUrl}${activeDocumentUrl.includes("?") ? "&" : "?"}_t=${Date.now()}`);
@@ -5410,6 +5410,44 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
               className="w-full h-full flex items-center justify-center relative z-0"
               style={{ filter: currentTheme.canvasFilter }}
             >
+              {isChunkedManifestUrl(activeDocumentUrl) && !documentSource ? (
+                documentLoadState === "error" ? (
+                  <div className="p-8 sm:p-14 text-center flex flex-col items-center pointer-events-auto max-w-md mx-auto my-auto">
+                    <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-500 flex items-center justify-center mb-4 shadow-sm">
+                      <AlertCircle size={28} />
+                    </div>
+                    <p className="text-base font-bold text-red-600 mb-1" style={fontDisplay}>Unable to load document</p>
+                    <p className="text-xs text-slate-500 max-w-sm mb-6 leading-relaxed">
+                      {documentErrorDetails || "Network connection interrupted or storage service temporarily busy."}
+                    </p>
+                    <div className="flex flex-col sm:flex-row items-center gap-2.5 w-full">
+                      <button
+                        type="button"
+                        onClick={handleManualRetry}
+                        className="w-full flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs shadow-md transition-all cursor-pointer active:scale-95"
+                      >
+                        <RotateCw size={14} />
+                        <span>Retry Loading</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onBack}
+                        className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-200/80 hover:bg-slate-300 text-slate-800 font-semibold text-xs transition-all cursor-pointer whitespace-nowrap"
+                      >
+                        Back to Library
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-20 px-8 flex items-center justify-center pointer-events-auto">
+                    <BookLoader
+                      book={book}
+                      message={chunkLoadStatus || "Assembling large document..."}
+                      size="md"
+                    />
+                  </div>
+                )
+              ) : (
               <Document
                 file={documentSource || activeDocumentUrl}
                 options={pdfDocumentOptions}
@@ -5549,6 +5587,7 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
                   />
                 )}
               </Document>
+              )}
             </div>
           ) : (
             <div className="relative z-0 whitespace-pre-line leading-relaxed text-[1rem] p-10 w-full max-w-2xl">
@@ -6041,7 +6080,13 @@ export default function SecureReader({ book, session, onBack, onSaveStudentCusto
                     height: Math.round(BASE_PDF_WIDTH * sectionZoom * (sectionCrop.pageHeight / sectionCrop.pageWidth)),
                   }}
                 >
-                  <Document file={documentSource || activeDocumentUrl} options={pdfDocumentOptions} loading={null}>
+                  <Document
+                    file={documentSource && typeof documentSource === "object" && documentSource.data
+                      ? { data: documentSource.data.slice(0) }
+                      : (documentSource || activeDocumentUrl)}
+                    options={pdfDocumentOptions}
+                    loading={null}
+                  >
                     <Page
                       pageNumber={pdfPageNumber}
                       renderTextLayer={false}

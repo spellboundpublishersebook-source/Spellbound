@@ -82,6 +82,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
 
   const [pendingUpload, setPendingUpload] = useState(null);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStatusText, setUploadStatusText] = useState("");
 
   function handleChapterCountChange(count) {
     const n = Math.max(1, Math.min(100, parseInt(count, 10) || 1));
@@ -261,40 +262,63 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
           }),
     };
 
-    if (editingId) {
-      const ok = await onEditBook(editingId, newBook);
-      if (ok !== false) {
-        setForm(getFreshDefaultForm());
-        setEditingId(null);
+    const handleProgress = (p) => {
+      if (!p) return;
+      if (typeof p.percent === "number") {
+        setUploadProgress(Math.max(1, Math.min(99, p.percent)));
       }
-    } else {
-      setCurrentPage(1);
-      setPendingUpload(newBook);
-      setUploadProgress(0);
+      if (p.detail) {
+        setUploadStatusText(p.detail);
+      }
+    };
 
-      const progressInterval = setInterval(() => {
-        setUploadProgress(prev => {
-          if (prev >= 90) return 90;
-          return prev + Math.floor(Math.random() * 8) + 2;
-        });
-      }, 250);
+    if (editingId) {
+      setPendingUpload({ ...newBook, isEditing: true });
+      setUploadProgress(5);
+      setUploadStatusText("Updating book files...");
 
-      const ok = await onAddBook(newBook);
-
-      clearInterval(progressInterval);
+      const ok = await onEditBook(editingId, newBook, handleProgress);
       if (ok === false) {
         setPendingUpload(null);
         setUploadProgress(0);
+        setUploadStatusText("");
         setShowForm(true);
         return;
       }
 
       setUploadProgress(100);
+      setUploadStatusText("Updated!");
+      setTimeout(() => {
+        setForm(getFreshDefaultForm());
+        setEditingId(null);
+        setPendingUpload(null);
+        setUploadProgress(0);
+        setUploadStatusText("");
+      }, 1200);
+    } else {
+      setCurrentPage(1);
+      setPendingUpload(newBook);
+      setUploadProgress(5);
+      setUploadStatusText("Preparing upload...");
+
+      const ok = await onAddBook(newBook, handleProgress);
+
+      if (ok === false) {
+        setPendingUpload(null);
+        setUploadProgress(0);
+        setUploadStatusText("");
+        setShowForm(true);
+        return;
+      }
+
+      setUploadProgress(100);
+      setUploadStatusText("Finished!");
 
       setTimeout(() => {
         setForm(getFreshDefaultForm());
         setPendingUpload(null);
         setUploadProgress(0);
+        setUploadStatusText("");
       }, 1500);
     }
   }
@@ -363,7 +387,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
         )}
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {pendingUpload && safePage === 1 && (
+          {pendingUpload && (safePage === 1 || pendingUpload.isEditing) && (
             <div className={`flex gap-4 rounded-2xl border p-4 relative overflow-hidden transition-shadow ${embedded ? 'bg-white/65 backdrop-blur-xl border-white/80 shadow-sm' : 'bg-white border-gray-100 shadow-sm hover:shadow-md'}`}>
               {/* Progress Bar Background */}
               <div 
@@ -372,11 +396,11 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
               />
               <div
                 className="w-20 h-[108px] self-start rounded-xl flex-shrink-0 z-10 overflow-hidden shadow-sm"
-                style={{ backgroundColor: pendingUpload.coverImage ? "transparent" : pendingUpload.color }}
+                style={{ backgroundColor: (pendingUpload.coverImage || pendingUpload.coverUrl) ? "transparent" : pendingUpload.color }}
               >
-                {pendingUpload.coverImage && (
+                {(pendingUpload.coverImage || pendingUpload.coverUrl) && (
                   <img
-                    src={URL.createObjectURL(pendingUpload.coverImage)}
+                    src={pendingUpload.coverImage ? URL.createObjectURL(pendingUpload.coverImage) : pendingUpload.coverUrl}
                     alt={pendingUpload.title || "Book cover"}
                     className="w-full h-full object-cover"
                   />
@@ -404,7 +428,7 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
                 </span>
                 
                 <div className="mt-auto pt-3 flex items-center gap-2 text-xs font-semibold text-black hover:text-black transition-colors">
-                  {uploadProgress < 100 ? `Uploading... ${uploadProgress}%` : "Finished!"}
+                  {uploadProgress < 100 ? (uploadStatusText || `Uploading... ${uploadProgress}%`) : (pendingUpload.isEditing ? "Updated!" : "Finished!")}
                 </div>
               </div>
             </div>
@@ -754,11 +778,11 @@ export default function UploaderPanel({ books, onAddBook, onEditBook, onDeleteBo
                           onCancel={(e) => e.stopPropagation()}
                         />
                         {form.pdfFile && (
-                          <div className={`mt-2 text-[11px] font-semibold flex items-center gap-1.5 truncate ${form.pdfFile.size > 50 * 1024 * 1024 ? "text-amber-700" : "text-emerald-700"}`}>
+                          <div className="mt-2 text-[11px] font-semibold flex items-center gap-1.5 truncate text-emerald-700">
                             <CheckCircle2 size={12} className="shrink-0" />
                             <span className="truncate">
                               {form.pdfFile.name} ({(form.pdfFile.size / (1024 * 1024)).toFixed(2)} MB)
-                              {form.pdfFile.size > 50 * 1024 * 1024 ? " — Exceeds 50 MB limit!" : ""}
+                              {form.pdfFile.size > 35 * 1024 * 1024 ? " — Auto-chunked upload (no size limit)" : ""}
                             </span>
                           </div>
                         )}
